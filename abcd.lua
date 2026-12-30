@@ -1,57 +1,29 @@
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
 local Players = game:GetService("Players")
-local RS = game:GetService("ReplicatedStorage")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
 
-local Services = RS.Packages._Index["sleitnick_knit@1.7.0"].knit.Services
-local Roll = Services.StyleService.RF.Roll
-local RequestJerseyUpdate = Services.JerseyService.RF.RequestJerseyUpdate
-local Redeem = Services.CodeService.RF.Redeem
-local ClaimLevelRewards = Services.LevelService.RF.ClaimLevelRewards
+local Services = ReplicatedStorage:WaitForChild("Packages")
+	:WaitForChild("_Index")
+	:WaitForChild("sleitnick_knit@1.7.0")
+	:WaitForChild("knit")
+	:WaitForChild("Services")
 
--- ===== Config (ถ้าไม่ได้ตั้ง ใช้ค่าเริ่มต้น) =====
-local DEFAULT = {
-	AUTO_ROLL = false,
-	LUCKY_SPIN = true,
-	WANTED = { "Sanju", "Kisuki", "Mamori", "Kijo" },
-	MAX_ROLLS = 10,
-	WAIT_AFTER_ROLL = 1,
-	CALL_JERSEY_UPDATE = false,
-	AUTO_REDEEM = true,
-	REDEEM_LEVEL = 15,
-	CODES = {},
-	REDEEM_DELAY = 2,
-	WAIT_REDEEM_BEFORE_DONE = false,
-	LOG_INTERVAL = 60,
-}
+local ClaimLevelRewards = Services:WaitForChild("LevelService"):WaitForChild("RF"):WaitForChild("ClaimLevelRewards")
+local ClaimDailyPresent = Services:WaitForChild("SeasonService"):WaitForChild("RF"):WaitForChild("ClaimDailyPresent")
 
--- เตรียม _G.RollConfig ให้ UI แก้ค่าได้ (ค่าที่ไม่ได้ตั้งจะเติมจาก DEFAULT)
-if type(_G.RollConfig) ~= "table" then
-	_G.RollConfig = {}
-end
-for k, v in pairs(DEFAULT) do
-	if _G.RollConfig[k] == nil then
-		if type(v) == "table" then
-			local copy = {}
-			for i, x in ipairs(v) do copy[i] = x end
-			_G.RollConfig[k] = copy
-		else
-			_G.RollConfig[k] = v
-		end
-	end
-end
+-- ===== Config =====
+local DEFAULT_LOG_INTERVAL = 60
 
-local function getCfg(key)
+local function getLogInterval()
 	local user = type(_G.RollConfig) == "table" and _G.RollConfig or {}
-	if user[key] ~= nil then
-		return user[key]
-	end
-	return DEFAULT[key]
+	local interval = tonumber(user.LOG_INTERVAL) or DEFAULT_LOG_INTERVAL
+	return math.max(interval, 10)
 end
-
-local function isAutoRoll() return getCfg("AUTO_ROLL") == true end
-local function isAutoRedeem() return getCfg("AUTO_REDEEM") == true end
-local function isLuckySpin() return getCfg("LUCKY_SPIN") == true end
 
 -- ===== ฟังก์ชันร่วม =====
 local function clean(text)
@@ -108,20 +80,18 @@ local function getLuckySpins()
 	end
 
 	local playerGui = player:FindFirstChild("PlayerGui")
-	if playerGui then
-		local luckyList = playerGui:FindFirstChild("Interface", true)
-			and playerGui.Interface:FindFirstChild("Lobby", true)
-			and playerGui.Interface.Lobby:FindFirstChild("Styles", true)
-			and playerGui.Interface.Lobby.Styles:FindFirstChild("BottomPanel", true)
-			and playerGui.Interface.Lobby.Styles.BottomPanel:FindFirstChild("LuckyList", true)
+	local interface = playerGui and playerGui:FindFirstChild("Interface", true)
+	local lobby = interface and interface:FindFirstChild("Lobby", true)
+	local styles = lobby and lobby:FindFirstChild("Styles", true)
+	local bottom = styles and styles:FindFirstChild("BottomPanel", true)
+	local luckyList = bottom and bottom:FindFirstChild("LuckyList", true)
 
-		if luckyList then
-			for _, gui in ipairs(luckyList:GetDescendants()) do
-				if (gui:IsA("TextLabel") or gui:IsA("TextBox")) and gui.Text ~= "" then
-					local num = tonumber(gui.Text:match("%d+"))
-					if num and not gui.Name:lower():find("price") then
-						return num
-					end
+	if luckyList then
+		for _, gui in ipairs(luckyList:GetDescendants()) do
+			if (gui:IsA("TextLabel") or gui:IsA("TextBox")) and gui.Text ~= "" then
+				local num = tonumber(gui.Text:match("%d+"))
+				if num and not gui.Name:lower():find("price") then
+					return num
 				end
 			end
 		end
@@ -130,57 +100,31 @@ local function getLuckySpins()
 	return nil -- อ่านไม่เจอ (ไม่ใช่ 0)
 end
 
--- ===== สถานะกลาง =====
-local state = {
-	status = "เริ่มทำงาน",
-	rolls = 0,
-	lastLevel = 0,
-	lastStyle = "",
-	lastLuckySpins = nil,
-}
-local redeemState = { finished = false, success = 0, failed = 0, ran = false }
-local claimState = { success = 0, failed = 0 }
-local notifyStyle = function(style, rolls, matched) end -- จะถูกผูกกับ WindUI ทีหลัง
+-- ==================== ส่ง log ====================
+local last = { level = 0, style = "", luckySpins = nil }
 
-local function redeemSummary()
-	if not redeemState.ran then
-		return "ไม่ได้ใส่โค้ด"
-	end
-	return ("โค้ด %d/%d"):format(redeemState.success, redeemState.success + redeemState.failed)
-end
-
-local function sendLog(status, rolls)
+local function sendLog()
 	if not _G.Horst_SetDescription then
 		warn("ไม่พบ _G.Horst_SetDescription")
 		return
 	end
 
 	local level = getLevel()
-	if level > 0 then state.lastLevel = level else level = state.lastLevel end
+	if level > 0 then last.level = level end
 
 	local style = getStyle()
-	if style ~= "" then state.lastStyle = style else style = state.lastStyle end
+	if style ~= "" then last.style = style end
 
 	local luckySpins = getLuckySpins()
-	if luckySpins ~= nil then
-		state.lastLuckySpins = luckySpins
-	else
-		luckySpins = state.lastLuckySpins
-	end
+	if luckySpins ~= nil then last.luckySpins = luckySpins end
 
-	local luckyText = luckySpins ~= nil and tostring(luckySpins) or "N/A"
-	local msg = clean("🌲Level : " .. level .. " , ⚔️Style : " .. style .. " , 🍀Lucky Spins : " .. luckyText .. ", " .. status)
+	local luckyText = last.luckySpins ~= nil and tostring(last.luckySpins) or "N/A"
+	local msg = clean("🌲Level : " .. last.level .. " , ⚔️Style : " .. last.style .. " , 🍀Lucky Spins : " .. luckyText)
 
 	local json = HttpService:JSONEncode({
-		Level = level,
-		Style = style,
-		LuckySpins = luckySpins,
-		Rolls = rolls,
-		Status = status,
-		RedeemSuccess = redeemState.success,
-		RedeemFailed = redeemState.failed,
-		ClaimSuccess = claimState.success,
-		ClaimFailed = claimState.failed,
+		Level = last.level,
+		Style = last.style,
+		LuckySpins = last.luckySpins,
 	})
 
 	local ok, err = pcall(_G.Horst_SetDescription, msg, json)
@@ -189,40 +133,34 @@ local function sendLog(status, rolls)
 	end
 end
 
-local function report()
-	sendLog(state.status .. " , " .. redeemSummary(), state.rolls)
-end
-
-local function finish(status, rolls, markDone)
-	state.status = status
-	state.rolls = rolls
-
-	if markDone and getCfg("WAIT_REDEEM_BEFORE_DONE") == true then
-		while isAutoRedeem() and not redeemState.finished do
-			task.wait(1)
-		end
+local function runLogLoop()
+	-- รอตัวละครโหลดก่อนส่งครั้งแรก (สูงสุด 30 วินาที)
+	local waited = 0
+	while getLevel() == 0 and waited < 30 do
+		task.wait(1)
+		waited += 1
 	end
-
-	report()
-
-	if markDone and _G.Horst_AccountChangeDone then
-		local ok, err = _G.Horst_AccountChangeDone()
-		if not ok then
-			warn("ส่ง Done ไม่สำเร็จ:", err)
-		end
-	end
-end
-
--- ==================== ลูปส่ง log ====================
-local function runStatusLoop()
-	local interval = tonumber(getCfg("LOG_INTERVAL")) or DEFAULT.LOG_INTERVAL
-	if interval < 10 then interval = 10 end
-
-	print("[Log] ส่ง log ทุก", interval, "วินาที")
 
 	while true do
-		task.wait(interval)
-		report()
+		sendLog()
+		task.wait(getLogInterval())
+	end
+end
+
+-- ==================== รับ Daily Present ====================
+local function runDailyClaim()
+	for attempt = 1, 3 do
+		local ok, result = pcall(function()
+			return ClaimDailyPresent:InvokeServer(1, true)
+		end)
+
+		if ok then
+			print("[Daily] เรียกรับแล้ว ->", tostring(result))
+			return
+		end
+
+		warn("[Daily] ❌ ครั้งที่", attempt, "->", tostring(result))
+		task.wait(5)
 	end
 end
 
@@ -233,475 +171,32 @@ local function claimOnce(level)
 	end)
 
 	if ok and result ~= false then
-		claimState.success += 1
 		print("[Claim] ✅ เลเวล", level, "->", tostring(result))
 	else
-		claimState.failed += 1
 		warn("[Claim] ❌ เลเวล", level, "->", tostring(result))
 	end
 end
 
-local function runClaim()
+local function runLevelClaim()
 	local lastLevel = 0
 	while lastLevel == 0 do
 		lastLevel = getLevel()
 		if lastLevel == 0 then task.wait(2) end
 	end
 
-	print("[Claim] เริ่มทำงาน | เลเวลปัจจุบัน:", lastLevel)
 	claimOnce(lastLevel)
 
 	while true do
 		task.wait(3)
 		local level = getLevel()
-
 		if level > lastLevel then
-			print(("[Claim] เลเวลเพิ่ม %d -> %d"):format(lastLevel, level))
 			claimOnce(level)
 			lastLevel = level
 		end
 	end
 end
 
--- ==================== ใส่โค้ด ====================
-local function runRedeem()
-	local CODES = getCfg("CODES")
-	if type(CODES) == "string" then
-		CODES = { CODES }
-	end
-	if type(CODES) ~= "table" or #CODES == 0 then
-		warn("[Redeem] CODES ว่าง ข้ามระบบใส่โค้ด")
-		return
-	end
-
-	local REDEEM_LEVEL = tonumber(getCfg("REDEEM_LEVEL")) or DEFAULT.REDEEM_LEVEL
-	local REDEEM_DELAY = tonumber(getCfg("REDEEM_DELAY")) or DEFAULT.REDEEM_DELAY
-
-	print("[Redeem] เปิด | รอเลเวล:", REDEEM_LEVEL, "| จำนวนโค้ด:", #CODES)
-
-	while true do
-		if not isAutoRedeem() then
-			print("[Redeem] ปิดอยู่ หยุดทำงาน")
-			return
-		end
-		local level = getLevel()
-		if level >= REDEEM_LEVEL then
-			print("[Redeem] เลเวล", level, "ถึงเกณฑ์แล้ว เริ่มใส่โค้ด")
-			break
-		end
-		task.wait(5)
-	end
-
-	redeemState.ran = true
-
-	for _, code in ipairs(CODES) do
-		if not isAutoRedeem() then
-			print("[Redeem] ถูกปิดระหว่างทำงาน หยุด")
-			break
-		end
-
-		local ok, result = pcall(function()
-			return Redeem:InvokeServer(code)
-		end)
-
-		if ok and result ~= false then
-			redeemState.success += 1
-			print("[Redeem] ✅", code, "->", tostring(result))
-		else
-			redeemState.failed += 1
-			warn("[Redeem] ❌", code, "->", tostring(result))
-		end
-
-		task.wait(REDEEM_DELAY)
-	end
-
-	print(("[Redeem] เสร็จแล้ว สำเร็จ %d / ไม่สำเร็จ %d"):format(redeemState.success, redeemState.failed))
-end
-
--- ==================== สุ่ม ====================
-local function runRoll()
-	local WANTED = getCfg("WANTED")
-	if type(WANTED) == "string" then
-		WANTED = { WANTED }
-	end
-	if type(WANTED) ~= "table" or #WANTED == 0 then
-		warn("[Roll] WANTED ว่างหรือผิดรูปแบบ ข้ามระบบสุ่ม")
-		return
-	end
-
-	local MAX_ROLLS = tonumber(getCfg("MAX_ROLLS")) or DEFAULT.MAX_ROLLS
-	local WAIT_AFTER_ROLL = tonumber(getCfg("WAIT_AFTER_ROLL")) or DEFAULT.WAIT_AFTER_ROLL
-	local CALL_JERSEY_UPDATE = getCfg("CALL_JERSEY_UPDATE") == true
-
-	local function isWanted(style)
-		for _, name in ipairs(WANTED) do
-			if style:lower() == tostring(name):lower() then
-				return true
-			end
-		end
-		return false
-	end
-
-	print("[Roll] Auto Roll:", isAutoRoll() and "เปิด" or "ปิด",
-		"| โหมด:", isLuckySpin() and "Lucky Spin" or "Normal Spin",
-		"| เป้าหมาย:", table.concat(WANTED, ", "), "| สูงสุด:", MAX_ROLLS)
-
-	local startStyle = getStyle()
-	if startStyle ~= "" and isWanted(startStyle) then
-		notifyStyle(startStyle, 0, true)
-		finish("ได้ตัวที่ต้องการแล้ว", 0, true)
-		return
-	end
-
-	if not isAutoRoll() then
-		finish("ปิด Auto Roll (ไม่สุ่ม)", 0, false)
-		return
-	end
-
-	state.status = "เริ่มสุ่ม"
-	state.rolls = 0
-	report()
-
-	local rolls = 0
-
-	for i = 1, MAX_ROLLS do
-		if not isAutoRoll() then
-			finish("หยุดสุ่ม (ปิด Auto Roll) สุ่มไป " .. rolls .. " ครั้ง", rolls, false)
-			return
-		end
-
-		local ok, result = pcall(function()
-			if isLuckySpin() then
-				return Roll:InvokeServer(true)
-			end
-			return Roll:InvokeServer()
-		end)
-
-		if not ok then
-			warn("[Roll] สุ่มไม่สำเร็จ:", result)
-			finish("สุ่มไม่สำเร็จ หยุดที่ครั้งที่ " .. rolls, rolls, false)
-			return
-		end
-		if result == false then
-			finish("สุ่มไม่ได้ (ของหมด/คูลดาวน์) หยุดที่ครั้งที่ " .. rolls, rolls, false)
-			return
-		end
-
-		rolls = i
-		task.wait(WAIT_AFTER_ROLL)
-
-		if CALL_JERSEY_UPDATE then
-			pcall(function()
-				RequestJerseyUpdate:InvokeServer()
-			end)
-			task.wait(1)
-		end
-
-		local style = getStyle()
-		print(("[Roll] สุ่มครั้งที่ %d -> %s"):format(i, style))
-
-		state.status = ("กำลังสุ่ม สุ่มไปแล้ว %d ครั้ง"):format(i)
-		state.rolls = i
-
-		local matched = style ~= "" and isWanted(style)
-
-		-- แจ้งเตือนทุกครั้งที่สุ่ม
-		notifyStyle(style, i, matched)
-
-		if matched then
-			finish("ได้ตัวที่ต้องการ สุ่มไป " .. i .. " ครั้ง", i, true)
-			return
-		end
-	end
-
-	finish("สุ่มครบ " .. MAX_ROLLS .. " ครั้ง ยังไม่ได้ตัวที่ต้องการ", rolls, false)
-end
-
--- ==================== ตัวช่วยสำหรับ UI ====================
-local cfg = _G.RollConfig
-
--- รายการ Style ที่ให้เลือกในเมนู (เพิ่ม/ลบตามที่มีในเกม)
-local STYLE_OPTIONS = { "Kisuki", "Sanju", "Mamori", "Kijo" }
-
-local function mergeOptions(options, selected)
-	local out, seen = {}, {}
-	for _, v in ipairs(options) do
-		local key = tostring(v):lower()
-		if not seen[key] then
-			seen[key] = true
-			table.insert(out, tostring(v))
-		end
-	end
-	for _, v in ipairs(selected or {}) do
-		local key = tostring(v):lower()
-		if not seen[key] then
-			seen[key] = true
-			table.insert(out, tostring(v))
-		end
-	end
-	return out
-end
-
-local function toList(v)
-	if type(v) == "table" then return v end
-	if v == nil or v == "" then return {} end
-	return { v }
-end
-
-local function splitList(text)
-	local t = {}
-	for item in tostring(text):gmatch("[^,]+") do
-		item = item:match("^%s*(.-)%s*$")
-		if item ~= "" then
-			table.insert(t, item)
-		end
-	end
-	return t
-end
-
--- กันรันซ้อน
-local rollRunning = false
-local redeemRunning = false
-
-local function startRoll()
-	if rollRunning then return end
-	rollRunning = true
-	task.spawn(function()
-		pcall(runRoll)
-		rollRunning = false
-	end)
-end
-
-local function startRedeem()
-	if redeemRunning then return end
-	redeemRunning = true
-	redeemState.finished = false
-	task.spawn(function()
-		pcall(runRedeem)
-		redeemState.finished = true
-		redeemRunning = false
-	end)
-end
-
--- ==================== เริ่มทำงาน (ใช้ WindUI) ====================
-task.spawn(function() pcall(runStatusLoop) end)
-task.spawn(function() pcall(runClaim) end)
-
-local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
-
--- ผูกระบบแจ้งเตือน (ขึ้นทุกครั้งที่สุ่ม ขึ้นแค่ 1 วินาที)
--- ผูกระบบแจ้งเตือน
-local NOTIFY_SECONDS = 0.75        -- เวลาแจ้งเตือนตอนสุ่มทั่วไป
-local NOTIFY_MATCHED_SECONDS = 10 -- เวลาแจ้งเตือนตอนได้ตัวที่ต้องการ
-
-notifyStyle = function(style, rolls, matched)
-	local name = (style ~= nil and style ~= "") and style or "อ่านชื่อไม่ได้"
-
-	local title = matched and "🎉 ได้ Style ที่ต้องการแล้ว!" or "สุ่มได้ Style"
-	local content = ("%s (ครั้งที่ %d)"):format(name, rolls)
-	local duration = matched and NOTIFY_MATCHED_SECONDS or NOTIFY_SECONDS
-	print("[Notify]", title, "->", content)
-
-	local ok, err = pcall(function()
-		WindUI:Notify({
-			Title = title,
-			Content = content,
-			Duration = duration,
-			Icon = "bird",
-		})
-	end)
-
-	if not ok then
-		warn("[Notify] พร้อมไอคอนไม่สำเร็จ:", err)
-		local ok2, err2 = pcall(function()
-			WindUI:Notify({
-				Title = title,
-				Content = content,
-				Duration = duration,
-			})
-		end)
-		if not ok2 then
-			warn("[Notify] ไม่สำเร็จ:", err2)
-		end
-	end
-end
-
--- ความโปร่งใสของหน้าต่าง (0 = ทึบ, 1 = ใส) ปรับตัวเลขได้ตามชอบ
-WindUI.TransparencyValue = 0.2
-
-local Window = WindUI:CreateWindow({
-	Title = "Style Roller",
-	Icon = "dices",
-	Author = "Auto Roll & Redeem",
-	Folder = "StyleRoller",
-	Size = UDim2.fromOffset(580, 460),
-	Theme = "Dark",
-	Transparent = true,
-	ToggleKey = Enum.KeyCode.RightShift, -- กดซ่อน/แสดงหน้าต่าง
-})
-
--- ================= แท็บสุ่ม =================
-local RollTab = Window:Tab({ Title = "สุ่ม", Icon = "dices" })
-local RollSection = RollTab:Section({ Title = "ตั้งค่าการสุ่ม", Opened = true })
-
-RollSection:Toggle({
-	Title = "Auto Roll",
-	Desc = "เปิดเพื่อเริ่มสุ่ม ปิดเพื่อหยุด",
-	Value = cfg.AUTO_ROLL == true,
-	Callback = function(v)
-		cfg.AUTO_ROLL = v
-		if v then startRoll() end
-	end,
-})
-
-RollSection:Toggle({
-	Title = "Lucky Spin",
-	Desc = "เปิด = Lucky Spin / ปิด = Normal Spin",
-	Value = cfg.LUCKY_SPIN == true,
-	Callback = function(v)
-		cfg.LUCKY_SPIN = v
-	end,
-})
-
-RollSection:Dropdown({
-	Title = "Style ที่ต้องการ",
-	Desc = "เลือกได้หลายตัว สุ่มเจอตัวไหนก็หยุด",
-	Values = mergeOptions(STYLE_OPTIONS, cfg.WANTED),
-	Value = cfg.WANTED or {},
-	Multi = true,
-	AllowNone = false,
-	Callback = function(selected)
-		local list = toList(selected)
-		if #list > 0 then
-			cfg.WANTED = list
-		end
-	end,
-})
-
-RollSection:Slider({
-	Title = "สุ่มสูงสุด (ครั้ง)",
-	Step = 10,
-	Value = { Min = 10, Max = 2000, Default = cfg.MAX_ROLLS or 500 },
-	Callback = function(v)
-		cfg.MAX_ROLLS = math.floor(v)
-	end,
-})
-
-RollSection:Slider({
-	Title = "รอหลังสุ่ม (วินาที)",
-	Step = 1,
-	Value = { Min = 1, Max = 10, Default = cfg.WAIT_AFTER_ROLL or 3 },
-	Callback = function(v)
-		cfg.WAIT_AFTER_ROLL = v
-	end,
-})
-
-RollSection:Toggle({
-	Title = "เรียก Jersey Update",
-	Desc = "เรียกอัปเดตเสื้อหลังสุ่มทุกครั้ง",
-	Value = cfg.CALL_JERSEY_UPDATE == true,
-	Callback = function(v)
-		cfg.CALL_JERSEY_UPDATE = v
-	end,
-})
-
--- ================= แท็บใส่โค้ด =================
-local RedeemTab = Window:Tab({ Title = "ใส่โค้ด", Icon = "gift" })
-local RedeemSection = RedeemTab:Section({ Title = "ตั้งค่าใส่โค้ด", Opened = true })
-
-RedeemSection:Toggle({
-	Title = "Auto Redeem",
-	Desc = "รอเลเวลถึงเกณฑ์แล้วใส่โค้ดอัตโนมัติ",
-	Value = cfg.AUTO_REDEEM == true,
-	Callback = function(v)
-		cfg.AUTO_REDEEM = v
-		if v then startRedeem() end
-	end,
-})
-
-RedeemSection:Input({
-	Title = "โค้ด",
-	Desc = "คั่นด้วยจุลภาค เช่น UPDATE_92, PARRY, MAMORI",
-	Value = table.concat(cfg.CODES or {}, ", "),
-	Placeholder = "UPDATE_93, CURSED, TOURNAMENT",
-	Callback = function(text)
-		cfg.CODES = splitList(text)
-	end,
-})
-
-RedeemSection:Slider({
-	Title = "เลเวลที่เริ่มใส่โค้ด",
-	Step = 1,
-	Value = { Min = 1, Max = 100, Default = cfg.REDEEM_LEVEL or 15 },
-	Callback = function(v)
-		cfg.REDEEM_LEVEL = math.floor(v)
-	end,
-})
-
-RedeemSection:Slider({
-	Title = "หน่วงระหว่างโค้ด (วินาที)",
-	Step = 1,
-	Value = { Min = 1, Max = 10, Default = cfg.REDEEM_DELAY or 2 },
-	Callback = function(v)
-		cfg.REDEEM_DELAY = v
-	end,
-})
-
-RedeemSection:Button({
-	Title = "ใส่โค้ดเดี๋ยวนี้",
-	Desc = "เริ่มใส่โค้ดทันที (ถ้าเลเวลถึงเกณฑ์)",
-	Callback = function()
-		cfg.AUTO_REDEEM = true
-		startRedeem()
-	end,
-})
-
--- ================= แท็บทั่วไป =================
-local MiscTab = Window:Tab({ Title = "ทั่วไป", Icon = "settings" })
-local MiscSection = MiscTab:Section({ Title = "ทั่วไป", Opened = true })
-
-MiscSection:Toggle({
-	Title = "รอใส่โค้ดเสร็จก่อนส่ง Done",
-	Value = cfg.WAIT_REDEEM_BEFORE_DONE == true,
-	Callback = function(v)
-		cfg.WAIT_REDEEM_BEFORE_DONE = v
-	end,
-})
-
-MiscSection:Slider({
-	Title = "ส่ง Log ทุก (วินาที)",
-	Desc = "มีผลเมื่อรันสคริปต์ใหม่",
-	Step = 5,
-	Value = { Min = 10, Max = 300, Default = cfg.LOG_INTERVAL or 60 },
-	Callback = function(v)
-		cfg.LOG_INTERVAL = math.floor(v)
-	end,
-})
-
-MiscSection:Button({
-	Title = "ส่ง Log ตอนนี้",
-	Callback = function()
-		report()
-	end,
-})
-
-MiscSection:Button({
-	Title = "ทดสอบแจ้งเตือน",
-	Desc = "กดเพื่อดูว่า notification ขึ้นไหม",
-	Callback = function()
-		notifyStyle("Test", 1, false)
-		task.wait(1)
-		notifyStyle("Kisuki", 2, true)
-	end,
-})
-
-RollTab:Select() -- เปิดแท็บสุ่มเป็นแท็บแรก
-
--- เริ่มตามค่าที่ตั้งไว้ตอนต้น
-if isAutoRedeem() then
-	startRedeem()
-else
-	redeemState.finished = true
-end
-
-startRoll() -- เช็ก Style ปัจจุบันก่อน ถ้า Auto Roll ปิดจะแค่ส่งสถานะแล้วจบ
+-- ==================== เริ่มทำงาน ====================
+task.spawn(runDailyClaim)
+task.spawn(runLevelClaim)
+task.spawn(runLogLoop)
