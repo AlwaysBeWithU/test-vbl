@@ -3,18 +3,8 @@ if not game:IsLoaded() then
 end
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
-
-local Services = ReplicatedStorage:WaitForChild("Packages")
-	:WaitForChild("_Index")
-	:WaitForChild("sleitnick_knit@1.7.0")
-	:WaitForChild("knit")
-	:WaitForChild("Services")
-
-local ClaimLevelRewards = Services:WaitForChild("LevelService"):WaitForChild("RF"):WaitForChild("ClaimLevelRewards")
-local ClaimDailyPresent = Services:WaitForChild("SeasonService"):WaitForChild("RF"):WaitForChild("ClaimDailyPresent")
 
 -- ===== Config =====
 local DEFAULT_LOG_INTERVAL = 60
@@ -128,12 +118,22 @@ local function sendLog()
 	})
 
 	local ok, err = pcall(_G.Horst_SetDescription, msg, json)
-	if not ok then
-		warn("ส่ง log ไม่สำเร็จ:", err)
+	if ok then
+		print("[Log] ส่งแล้ว:", msg)
+	else
+		warn("[Log] ส่ง log ไม่สำเร็จ:", err)
 	end
 end
 
 local function runLogLoop()
+	print("[Log] เริ่มทำงาน")
+
+	-- รอให้ Horst โหลดเสร็จก่อน
+	while not _G.Horst_SetDescription do
+		warn("[Log] รอ _G.Horst_SetDescription")
+		task.wait(5)
+	end
+
 	-- รอตัวละครโหลดก่อนส่งครั้งแรก (สูงสุด 30 วินาที)
 	local waited = 0
 	while getLevel() == 0 and waited < 30 do
@@ -142,61 +142,13 @@ local function runLogLoop()
 	end
 
 	while true do
-		sendLog()
+		local ok, err = pcall(sendLog)
+		if not ok then
+			warn("[Log] error:", err)
+		end
 		task.wait(getLogInterval())
 	end
 end
 
--- ==================== รับ Daily Present ====================
-local function runDailyClaim()
-	for attempt = 1, 3 do
-		local ok, result = pcall(function()
-			return ClaimDailyPresent:InvokeServer(1, true)
-		end)
-
-		if ok then
-			print("[Daily] เรียกรับแล้ว ->", tostring(result))
-			return
-		end
-
-		warn("[Daily] ❌ ครั้งที่", attempt, "->", tostring(result))
-		task.wait(5)
-	end
-end
-
--- ==================== รับของเลเวล ====================
-local function claimOnce(level)
-	local ok, result = pcall(function()
-		return ClaimLevelRewards:InvokeServer()
-	end)
-
-	if ok and result ~= false then
-		print("[Claim] ✅ เลเวล", level, "->", tostring(result))
-	else
-		warn("[Claim] ❌ เลเวล", level, "->", tostring(result))
-	end
-end
-
-local function runLevelClaim()
-	local lastLevel = 0
-	while lastLevel == 0 do
-		lastLevel = getLevel()
-		if lastLevel == 0 then task.wait(2) end
-	end
-
-	claimOnce(lastLevel)
-
-	while true do
-		task.wait(3)
-		local level = getLevel()
-		if level > lastLevel then
-			claimOnce(level)
-			lastLevel = level
-		end
-	end
-end
-
 -- ==================== เริ่มทำงาน ====================
-task.spawn(runDailyClaim)
-task.spawn(runLevelClaim)
 task.spawn(runLogLoop)
