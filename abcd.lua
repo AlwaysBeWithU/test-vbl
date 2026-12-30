@@ -4,16 +4,8 @@ end
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
-
--- ===== Config =====
-local DEFAULT_LOG_INTERVAL = 60
-
-local function getLogInterval()
-	local user = type(_G.RollConfig) == "table" and _G.RollConfig or {}
-	local interval = tonumber(user.LOG_INTERVAL) or DEFAULT_LOG_INTERVAL
-	return math.max(interval, 10)
-end
 
 -- ===== ฟังก์ชันร่วม =====
 local function clean(text)
@@ -90,31 +82,100 @@ local function getLuckySpins()
 	return nil -- อ่านไม่เจอ (ไม่ใช่ 0)
 end
 
--- ==================== ส่ง log ====================
-local last = { level = 0, style = "", luckySpins = nil }
+-- ==================== Style Slot ====================
+local slots = { "N/A", "N/A" }
+local activeSlot = 1
 
-local function sendLog()
-	if not _G.Horst_SetDescription then
-		warn("ไม่พบ _G.Horst_SetDescription")
+local function invoke(service, name, ...)
+	local args = { ... }
+	local ok, result = pcall(function()
+		local remote = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"]
+			.knit.Services[service].RF[name]
+		return remote:InvokeServer(table.unpack(args))
+	end)
+	if not ok then
+		warn("[Remote]", name, "->", tostring(result))
+	end
+	return ok, result
+end
+
+-- ดักว่ามีการเลือก slot ไหน (จากสคริปต์สุ่มหรือกดเอง)
+local hooked = false
+
+local function hookSlot()
+	if not (hookmetamethod and getnamecallmethod) then
+		warn("[Slot] Executor ไม่รองรับ hookmetamethod จะเดา slot จากชื่อแทน")
 		return
 	end
 
-	local level = getLevel()
-	if level > 0 then last.level = level end
+	local services = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services
+	local selectRemote = services.StyleService.RF.SelectSlot
+	local rollRemote = services.StyleService.RF.Roll
+	local wrap = newcclosure or function(f) return f end
 
-	local style = getStyle()
-	if style ~= "" then last.style = style end
+	local old
+	old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+		if getnamecallmethod() == "InvokeServer" and (self == selectRemote or self == rollRemote) then
+			if self == selectRemote then
+				local slot = ...
+				if slot == 1 or slot == 2 then
+					activeSlot = slot
+				end
+			end
+			-- ให้ jersey อัปเดตตามหลังเลือกช่องหรือสุ่ม
+			task.delay(1.5, invoke, "JerseyService", "RequestJerseyUpdate")
+		end
+		return old(self, ...)
+	end))
+	hooked = true
+end
 
+local function selectAndRead(slot)
+	activeSlot = slot
+	local ok, result = invoke("StyleService", "SelectSlot", slot)
+	print("[Slot] เลือกช่อง", slot, "->", tostring(result))
+	task.wait(1.5)
+	invoke("JerseyService", "RequestJerseyUpdate")
+	task.wait(1.5)
+	return ok and getStyle() or ""
+end
+
+local function scanSlots()
+	local startStyle = getStyle()
+
+	for slot = 1, 2 do
+		local style = selectAndRead(slot)
+		if style ~= "" then slots[slot] = style end
+	end
+
+	-- กลับไปช่องที่ใส่อยู่ตอนแรก
+	if startStyle == slots[2] and startStyle ~= slots[1] then
+		activeSlot = 2
+	else
+		activeSlot = 1
+		selectAndRead(1)
+	end
+end
+
+-- ==================== ส่ง log ====================
+local lastLevel = 0
+local lastLuckySpins = nil
+
+local function sendLog()
 	local luckySpins = getLuckySpins()
-	if luckySpins ~= nil then last.luckySpins = luckySpins end
+	if luckySpins ~= nil then lastLuckySpins = luckySpins end
 
-	local luckyText = last.luckySpins ~= nil and tostring(last.luckySpins) or "N/A"
-	local msg = clean("🌲Level : " .. last.level .. " , ⚔️Style : " .. last.style .. " , 🍀Lucky Spins : " .. luckyText)
+	local luckyText = lastLuckySpins ~= nil and tostring(lastLuckySpins) or "N/A"
+	local msg = clean("🌲Level : " .. lastLevel
+		.. " , ⚔️StyleSlot1 : " .. slots[1]
+		.. " , ⚔️StyleSlot2 : " .. slots[2]
+		.. " , 🍀Lucky Spins : " .. luckyText)
 
 	local json = HttpService:JSONEncode({
-		Level = last.level,
-		Style = last.style,
-		LuckySpins = last.luckySpins,
+		Level = lastLevel,
+		StyleSlot1 = slots[1],
+		StyleSlot2 = slots[2],
+		LuckySpins = lastLuckySpins,
 	})
 
 	local ok, err = pcall(_G.Horst_SetDescription, msg, json)
@@ -125,30 +186,54 @@ local function sendLog()
 	end
 end
 
-local function runLogLoop()
-	print("[Log] เริ่มทำงาน")
-
-	-- รอให้ Horst โหลดเสร็จก่อน
-	while not _G.Horst_SetDescription do
-		warn("[Log] รอ _G.Horst_SetDescription")
-		task.wait(5)
-	end
-
-	-- รอตัวละครโหลดก่อนส่งครั้งแรก (สูงสุด 30 วินาที)
-	local waited = 0
-	while getLevel() == 0 and waited < 30 do
-		task.wait(1)
-		waited += 1
-	end
-
-	while true do
-		local ok, err = pcall(sendLog)
-		if not ok then
-			warn("[Log] error:", err)
-		end
-		task.wait(getLogInterval())
-	end
+-- ==================== เริ่มทำงาน ====================
+while not _G.Horst_SetDescription do
+	warn("[Log] รอ _G.Horst_SetDescription")
+	task.wait(5)
 end
 
--- ==================== เริ่มทำงาน ====================
-task.spawn(runLogLoop)
+while getLevel() == 0 or getStyle() == "" do
+	task.wait(1)
+end
+
+local hookOk, hookErr = pcall(hookSlot)
+if not hookOk then
+	warn("[Slot] ดักไม่สำเร็จ:", hookErr)
+end
+
+_G.SlotScanDone = false
+scanSlots()
+_G.SlotScanDone = true -- สคริปต์สุ่มรอค่านี้ก่อนเริ่มได้
+lastLevel = getLevel()
+local lastStyle = getStyle()
+sendLog()
+local lastSent = os.clock()
+
+while true do
+	task.wait(0.5)
+	local level = getLevel()
+	local style = getStyle()
+	local changed = false
+
+	if level > 0 and level ~= lastLevel then
+		lastLevel = level
+		changed = true
+	end
+
+	if style ~= "" and style ~= lastStyle then
+		local other = 3 - activeSlot
+		if not hooked and style == slots[other] then
+			activeSlot = other -- กรณีดักไม่ได้: เดาว่าสลับช่อง
+		else
+			slots[activeSlot] = style
+		end
+		lastStyle = style
+		changed = true
+	end
+
+	-- ส่งเมื่อมีการเปลี่ยนแปลง หรือครบ 60 วินาทีจากการส่งครั้งล่าสุด
+	if changed or os.clock() - lastSent >= 60 then
+		sendLog()
+		lastSent = os.clock()
+	end
+end
