@@ -14,7 +14,7 @@ local function clean(text)
 end
 
 local function getStyle()
-	local char = workspace:FindFirstChild(player.Name)
+	local char = player.Character or workspace:FindFirstChild(player.Name)
 	local jersey = char and char:FindFirstChild("JerseyBack")
 	local label = jersey and jersey:FindFirstChild("StyleName", true)
 	if label and label:IsA("TextLabel") then
@@ -209,31 +209,46 @@ local lastStyle = getStyle()
 sendLog()
 local lastSent = os.clock()
 
+-- สั่งอัปเดต jersey ทุก 3 วินาที เพื่อให้ชื่อหลังเสื้อตรงกับ style ล่าสุด
+task.spawn(function()
+	while true do
+		task.wait(3)
+		invoke("JerseyService", "RequestJerseyUpdate")
+	end
+end)
+
 while true do
 	task.wait(0.5)
-	local level = getLevel()
-	local style = getStyle()
-	local changed = false
+	local ok, err = pcall(function()
+		local level = getLevel()
+		local style = getStyle()
+		local changed = false
 
-	if level > 0 and level ~= lastLevel then
-		lastLevel = level
-		changed = true
-	end
-
-	if style ~= "" and style ~= lastStyle then
-		local other = 3 - activeSlot
-		if not hooked and style == slots[other] then
-			activeSlot = other -- กรณีดักไม่ได้: เดาว่าสลับช่อง
-		else
-			slots[activeSlot] = style
+		if level > 0 and level ~= lastLevel then
+			lastLevel = level
+			changed = true
 		end
-		lastStyle = style
-		changed = true
-	end
 
-	-- ส่งเมื่อมีการเปลี่ยนแปลง หรือครบ 60 วินาทีจากการส่งครั้งล่าสุด
-	if changed or os.clock() - lastSent >= 10 then
-		sendLog()
-		lastSent = os.clock()
+		if style ~= "" and style ~= lastStyle then
+			print("[Jersey]", lastStyle, "->", style, "| ช่อง", activeSlot)
+			local other = 3 - activeSlot
+			if not hooked and style == slots[other] then
+				activeSlot = other -- กรณีดักไม่ได้: เดาว่าสลับช่อง
+			else
+				slots[activeSlot] = style
+			end
+			lastStyle = style
+			changed = true
+		end
+
+		-- ส่งเมื่อมีการเปลี่ยนแปลง หรือครบ 60 วินาทีจากการส่งครั้งล่าสุด
+		if changed or os.clock() - lastSent >= 20 then
+			sendLog()
+			lastSent = os.clock()
+		end
+	end)
+	if not ok then
+		warn("[Log] error:", err)
+		task.wait(3)
 	end
 end
