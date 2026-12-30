@@ -232,7 +232,7 @@ while true do
 	end
 
 	-- ส่งเมื่อมีการเปลี่ยนแปลง หรือครบ 60 วินาทีจากการส่งครั้งล่าสุด
-	if changed or os.clock() - lastSent >= 60 then
+	if changed or os.clock() - lastSent >= 10 then
 		sendLog()
 		lastSent = os.clock()
 	end
